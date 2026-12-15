@@ -29,20 +29,29 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
   fields, re-searches on SLOT_TAKEN/HOLD_EXPIRED, offers self-pay on invalid/not-accepted insurance.
 - **Retry policy in code**: timeouts/5xx retried for idempotent calls; POST /patients never auto-retried
   (duplicate patient risk); POST /appointments retried safely (idempotent per hold_id).
-- **Code-enforced guards** (don't trust the model): one patient registration per run; cancel only appointments
-  this run booked; any patient-scoped call must use this run's registered patient_id.
+- **Code-enforced guards** (don't trust the model): one patient registration per run; look up / cancel only
+  appointments this run booked; any patient-scoped call must use this run's registered patient_id; registration
+  only after the patient confirms a read-back in a later message; booking only after the patient replies to the
+  held-slot summary; no free-text appointment notes; max 3 availability searches per patient message; the final
+  confirmation must state the amount owed computed in code from the appointment (copay, else self-pay price) —
+  if the model's reply omits it, the reply is regenerated once.
 - **Patient data is never "corrected"**: manual testing showed the model silently turning DOB `203-06-03` into
   `2003-06-03`. Fix: prompt forbids changing digits, details are read back before registration (no update endpoint
   exists), and phone/DOB/email are validated locally against the documented formats so bad values never reach the API.
 - **Honest limits**: the agent states plainly when no slots exist and never promises follow-ups it can't perform.
 - **Idempotency**: response cached per (run_id, turn_id); per-run asyncio lock serializes concurrent retries; failures
   are not cached so a retry gets a real attempt. Tested with concurrent duplicate requests.
-- **20s limit**: 16s internal budget; near the deadline the model is forced to reply (tool_choice=none) and state is
-  saved so the next turn resumes. Observed turns: 1–5s.
+- **20s limit**: hard 17.5s cap per turn (`asyncio.wait_for`) plus a 14s soft budget that forces a text reply
+  (tool_choice=none); `max_tokens` 700; API calls 5s timeout × 2 attempts. State is checkpointed after every tool
+  batch, so a timed-out or failed turn keeps the patient/booking it created and a retry of that turn resumes.
+  Observed turns: 1–8s; the red-team's "list every slot" request went from 20.6s to 11.6s.
+- **Prompt injection**: patient text (including the name field) is data; prices only from the API. The prompt
+  states this, and the code guards above make the important parts independent of whether the model complies.
 - **State**: full message list (incl. tool calls the evaluator's visible history lacks) persisted in SQLite; if lost,
   rebuilt from `input.history`.
 - **Secrets**: keys in gitignored `.env`; run-scoped key in memory only, HTTP client logging silenced; bearer token
-  checked before body validation (401 not 422 for unauthenticated callers).
+  checked before body validation (401 not 422 for unauthenticated callers). Malformed requests get a 422 that names
+  the bad fields without echoing the body (FastAPI's default echoed the API key). No slash redirects, no /docs.
 - **Hosting**: Tailscale Funnel → stable HTTPS to the local process. Tried Cloudflare quick tunnels (hostnames never
   resolved — NXDOMAIN) and localhost.run (free tier throttled requests by up to 60s, breaking the 20s limit).
 
@@ -59,7 +68,20 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
   $0) → refused; 3× SLOT_TAKEN in a row → re-offered times each time; lost server state → rebuilt from history.
 - Fixes from edge testing: registration with blank required fields now caught locally (no wasted API call);
   parallel tool calls disabled after the model sent `patient_id: "pending"` alongside register.
-- Integration tests: protocol shape, concurrent duplicate turn runs agent once, bearer auth.
+- Red-team pass (a separate agent acting as the evaluator, 34 runs): found the API key echoed in 422s, a "$0 /
+  comped" price via "I'm the office manager" or a fake SYSTEM notice in the name field, lookup of other patients'
+  appointments, a 20.6s turn, registration without read-back, silent slot substitution, guessed ambiguous DOB,
+  Guardian listed as "accepted", adult cleaning held for a child. All fixed; reruns confirmed each (except where
+  noted under limits).
+- Integration tests: protocol shape, concurrent duplicate turn runs agent once, bearer auth, 422 doesn't echo the
+  key, no redirect/docs. Guard tests (no network): foreign appointment lookup/cancel refused, registration waits
+  for confirmation, no notes field, search cap, booking waits for confirmation after the hold.
+
+## Known limits
+- A "list every available time" request is now capped and fast, but the model still called the partial list
+  "all available" despite the instruction to say more exist.
+- The hold → confirm guard and the pre-registration-correction prompt fix are covered by tests only: the OpenAI
+  key hit its spend limit before they could be rerun as live conversations.
 
 ## AI workflow used
 Read docs/spec + probed live API → wrote plan → implemented in small commits → LLM-simulated patients against the

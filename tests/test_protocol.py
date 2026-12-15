@@ -62,3 +62,18 @@ async def test_bearer_token_enforced_when_configured(client: httpx.AsyncClient, 
     assert (await client.post("/evaluation-turn", json=request)).status_code == 401
     ok = await client.post("/evaluation-turn", json=request, headers={"Authorization": "Bearer secret-token"})
     assert ok.status_code == 200
+
+
+async def test_invalid_request_does_not_echo_api_key(client: httpx.AsyncClient) -> None:
+    request = _turn(f"run-{uuid.uuid4()}", "t1", "Hello")
+    del request["protocol_version"]
+    request["resources"]["dental_api"]["api_key"] = "cand_SHOULD_NOT_ECHO"
+    response = await client.post("/evaluation-turn", json=request)
+    assert response.status_code == 422
+    assert "cand_SHOULD_NOT_ECHO" not in response.text
+
+
+async def test_no_redirect_or_public_docs(client: httpx.AsyncClient) -> None:
+    assert (await client.post("/evaluation-turn/", json={})).status_code == 404
+    assert (await client.get("/docs")).status_code == 404
+    assert (await client.get("/openapi.json")).status_code == 404

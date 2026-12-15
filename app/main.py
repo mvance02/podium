@@ -3,7 +3,9 @@
 POST /evaluation-turn accepts one patient message, advances that run's
 conversation, and returns the agent's reply. Repeated (run_id, turn_id)
 requests replay the stored response; a per-run lock serializes concurrent
-retries so a retry can never trigger a second booking.
+retries so a retry can never trigger a second booking. Each turn is capped at
+TURN_HARD_LIMIT_SECONDS so the protocol's 20s limit holds even if OpenAI or the
+Scheduling API stalls.
 """
 
 import asyncio
@@ -14,13 +16,15 @@ from collections import defaultdict
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 load_dotenv()
 
 from app import store  # noqa: E402
-from app.agent import history_to_messages, build_system_prompt, run_turn  # noqa: E402
+from app.agent import build_system_prompt, history_to_messages, run_turn, start_patient_turn  # noqa: E402
 from app.dental_api import DentalClient  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -32,8 +36,11 @@ PROTOCOL_VERSION = "candidate-agent/1"
 AGENT_BEARER_TOKEN = os.environ.get("AGENT_BEARER_TOKEN")
 DB_PATH = os.environ.get("AGENT_DB_PATH", "agent_state.db")
 FALLBACK_MESSAGE = "I'm sorry, I ran into a problem on my end. Could you repeat that last message?"
+TIMEOUT_MESSAGE = "I'm sorry, that took longer than expected on my end. Could you send that last message again?"
+TURN_HARD_LIMIT_SECONDS = 17.5  # protocol limit is 20s; leaves room for network transit
 
-app = FastAPI(title="Dental Scheduling Agent")
+# No slash redirects (protocol forbids redirects) and no public schema/docs pages.
+app = FastAPI(title="Dental Scheduling Agent", redirect_slashes=False, docs_url=None, redoc_url=None, openapi_url=None)
 _db = store.connect(DB_PATH)
 _run_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
@@ -84,6 +91,14 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Report which fields are wrong without echoing the body (it carries the run's API key)."""
+    details = [{"loc": list(err.get("loc", [])), "msg": err.get("msg", "")} for err in exc.errors()]
+    logger.warning("invalid request to %s: %s", request.url.path, details)
+    return JSONResponse(status_code=422, content={"error": {"code": "INVALID_REQUEST", "details": details}})
+
+
 def require_auth(authorization: str | None = Header(default=None)) -> None:
     """Runs before body validation so unauthenticated callers get 401, not schema errors."""
     if not AGENT_BEARER_TOKEN:
@@ -104,11 +119,11 @@ async def evaluation_turn(turn: TurnRequest) -> TurnResponse:
         run = store.load_run(_db, turn.run_id) or store.RunState(run_id=turn.run_id)
         client = DentalClient(turn.resources.dental_api.base_url, turn.resources.dental_api.api_key)
         try:
-            if not run.messages and turn.input.history:
-                # Lost server state: rebuild from visible history so the conversation can continue.
-                run.messages = [{"role": "system", "content": await build_system_prompt(client)}]
-                run.messages += history_to_messages([h.model_dump() for h in turn.input.history])
-            message, complete = await run_turn(run, turn.input.message, client)
+            message, complete = await asyncio.wait_for(_advance(run, turn, client), timeout=TURN_HARD_LIMIT_SECONDS)
+        except TimeoutError:
+            # Not cached: work up to the last checkpoint is saved, and a retry of this turn resumes from it.
+            logger.warning("run=%s turn=%s hit the %.1fs turn limit", turn.run_id, turn.turn_id, TURN_HARD_LIMIT_SECONDS)
+            return _response(turn, TIMEOUT_MESSAGE, complete=False)
         except Exception:
             # Don't cache failures: a retry of this turn should get a real attempt.
             logger.exception("run=%s turn=%s agent failure", turn.run_id, turn.turn_id)
@@ -120,6 +135,17 @@ async def evaluation_turn(turn: TurnRequest) -> TurnResponse:
         store.save_turn(_db, run, turn.turn_id, response.model_dump())
         logger.info("run=%s turn=%s status=%s", turn.run_id, turn.turn_number, response.status)
         return response
+
+
+async def _advance(run: store.RunState, turn: TurnRequest, client: DentalClient) -> tuple[str, bool]:
+    if not run.messages:
+        # New run, or lost server state: start from the system prompt plus whatever visible history the evaluator sent.
+        run.messages = [{"role": "system", "content": await build_system_prompt(client)}]
+        run.messages += history_to_messages([h.model_dump() for h in turn.input.history])
+    if run.facts.get("active_turn_id") != turn.turn_id:
+        # A retry of a turn that failed after a checkpoint already has this message; don't add it twice.
+        start_patient_turn(run, turn.turn_id, turn.input.message)
+    return await run_turn(run, client, lambda checkpoint: store.save_run(_db, checkpoint))
 
 
 def _response(turn: TurnRequest, message: str, complete: bool) -> TurnResponse:

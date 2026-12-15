@@ -17,8 +17,8 @@ import httpx
 
 logger = logging.getLogger("dental_api")
 
-REQUEST_TIMEOUT_SECONDS = 6.0
-RETRY_ATTEMPTS = 2
+REQUEST_TIMEOUT_SECONDS = 5.0
+RETRY_ATTEMPTS = 1  # worst case ~10.4s per call, inside the turn limit
 RETRY_BACKOFF_SECONDS = 0.4
 RETRYABLE_STATUSES = {500, 502, 503, 504}
 

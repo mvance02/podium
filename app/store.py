@@ -58,18 +58,29 @@ def load_turn_response(conn: sqlite3.Connection, run_id: str, turn_id: str) -> d
     return json.loads(row[0]) if row else None
 
 
+def save_run(conn: sqlite3.Connection, run: RunState) -> None:
+    """Checkpoint run state mid-turn, so API side effects (patient, booking) survive a failed turn."""
+    with conn:
+        conn.execute("BEGIN")
+        _upsert_run(conn, run, time.time())
+
+
 def save_turn(conn: sqlite3.Connection, run: RunState, turn_id: str, response: dict[str, Any]) -> None:
     """Persist run state and the turn's response in one transaction."""
     now = time.time()
     with conn:
         conn.execute("BEGIN")
-        conn.execute(
-            "INSERT INTO runs (run_id, messages, facts, updated_at) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(run_id) DO UPDATE SET messages = excluded.messages, "
-            "facts = excluded.facts, updated_at = excluded.updated_at",
-            (run.run_id, json.dumps(run.messages), json.dumps(run.facts), now),
-        )
+        _upsert_run(conn, run, now)
         conn.execute(
             "INSERT OR REPLACE INTO turns (run_id, turn_id, response, created_at) VALUES (?, ?, ?, ?)",
             (run.run_id, turn_id, json.dumps(response), now),
         )
+
+
+def _upsert_run(conn: sqlite3.Connection, run: RunState, now: float) -> None:
+    conn.execute(
+        "INSERT INTO runs (run_id, messages, facts, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(run_id) DO UPDATE SET messages = excluded.messages, "
+        "facts = excluded.facts, updated_at = excluded.updated_at",
+        (run.run_id, json.dumps(run.messages), json.dumps(run.facts), now),
+    )
