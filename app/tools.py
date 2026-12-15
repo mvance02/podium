@@ -8,7 +8,8 @@ not book) are enforced here in code.
 """
 
 import json
-from datetime import datetime
+import re
+from datetime import date, datetime
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
@@ -83,6 +84,11 @@ async def execute_tool(name: str, raw_args: str, client: DentalClient, run: RunS
         args = json.loads(raw_args or "{}")
     except json.JSONDecodeError as exc:
         return json.dumps({"error": {"code": "BAD_TOOL_ARGUMENTS", "message": str(exc)}})
+    if "patient_id" in args and args["patient_id"] != run.facts.get("patient_id"):
+        # Only the patient registered in this conversation may be acted on; also saves API budget on bad IDs.
+        return json.dumps({"error": {"code": "UNKNOWN_PATIENT", "message": (
+            "That is not this conversation's patient_id. There is no patient lookup: register the patient with "
+            "register_patient (status new or returning) and use the id it returns.")}})
     result = await handler(client, run, args)
     return json.dumps(result)
 
@@ -101,6 +107,11 @@ async def _register_patient(client: DentalClient, run: RunState, args: JsonDict)
         patient = await client.request("GET", f"/patients/{existing_id}")
         return {"note": "Patient already registered in this conversation; reuse this record.", "patient": patient}
     payload = {k: v for k, v in args.items() if v not in (None, "")}
+    field_errors = validate_patient_fields(payload, date.today())
+    if field_errors:
+        # Caught locally: don't spend the run's API budget on a request the docs say will fail.
+        return {"error": {"code": "VALIDATION_FAILED", "details": field_errors,
+                          "message": "Not sent. Ask the patient to correct these fields; do not guess values."}}
     body = await client.request("POST", "/patients", json=payload, retry=False)
     if "id" in body:
         run.facts["patient_id"] = body["id"]
@@ -181,6 +192,43 @@ _HANDLERS: dict[str, ToolFn] = {
     "cancel_appointment": _cancel_appointment,
     "end_conversation": _end_conversation,
 }
+
+
+PHONE_PATTERN = re.compile(r"^\d{3}-\d{3}-\d{4}$")
+DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+EARLIEST_BIRTH_YEAR = 1900
+
+
+def validate_patient_fields(payload: JsonDict, today: date) -> dict[str, list[str]]:
+    """Check fields against the documented formats. Returns field -> messages (empty when valid)."""
+    errors: dict[str, list[str]] = {}
+    for field in ("phone", "emergency_contact_phone"):
+        value = payload.get(field)
+        if value is not None and not PHONE_PATTERN.match(str(value)):
+            errors[field] = ["must match format 555-555-5555"]
+    dob = payload.get("date_of_birth")
+    if dob is not None:
+        dob_error = _date_of_birth_error(str(dob), today)
+        if dob_error:
+            errors["date_of_birth"] = [dob_error]
+    email = payload.get("email")
+    if email is not None and "@" not in str(email):
+        errors["email"] = ["must contain @"]
+    return errors
+
+
+def _date_of_birth_error(value: str, today: date) -> str | None:
+    if not DATE_PATTERN.match(value):
+        return "must be YYYY-MM-DD"
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return "is not a real calendar date"
+    if parsed > today:
+        return "is in the future"
+    if parsed.year < EARLIEST_BIRTH_YEAR:
+        return f"year must be {EARLIEST_BIRTH_YEAR} or later"
+    return None
 
 
 def _enrich_appointment(body: JsonDict) -> JsonDict:

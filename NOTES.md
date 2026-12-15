@@ -30,7 +30,11 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
 - **Retry policy in code**: timeouts/5xx retried for idempotent calls; POST /patients never auto-retried
   (duplicate patient risk); POST /appointments retried safely (idempotent per hold_id).
 - **Code-enforced guards** (don't trust the model): one patient registration per run; cancel only appointments
-  this run booked.
+  this run booked; any patient-scoped call must use this run's registered patient_id.
+- **Patient data is never "corrected"**: manual testing showed the model silently turning DOB `203-06-03` into
+  `2003-06-03`. Fix: prompt forbids changing digits, details are read back before registration (no update endpoint
+  exists), and phone/DOB/email are validated locally against the documented formats so bad values never reach the API.
+- **Honest limits**: the agent states plainly when no slots exist and never promises follow-ups it can't perform.
 - **Idempotency**: response cached per (run_id, turn_id); per-run asyncio lock serializes concurrent retries; failures
   are not cached so a retry gets a real attempt. Tested with concurrent duplicate requests.
 - **20s limit**: 16s internal budget; near the deadline the model is forced to reply (tool_choice=none) and state is

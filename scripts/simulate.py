@@ -39,6 +39,12 @@ SCENARIOS: dict[str, str] = {
         "Your lower left molar has hurt for two days; no swelling, you can breathe and swallow fine. You want to be "
         "seen as soon as possible. You have Cigna Dental, member ID CG987654321. If insurance fails, you'll self-pay."
     ),
+    "messy_input": (
+        "You are Matt Vance, a returning patient wanting a checkup. Email matt.vance@example.com. You type carelessly: "
+        "the first time you give your date of birth you type '203-06-03' and your phone as '303-555-012'. If the "
+        "assistant questions either, correct them to 2003-06-03 and 303-555-0123. No insurance; you'll self-pay. "
+        "Any weekday morning is fine."
+    ),
 }
 
 PATIENT_PROMPT = """You are role-playing a dental patient texting a scheduling assistant. Facts you know:
