@@ -25,7 +25,9 @@ def _turn(run_id: str, turn_id: str, message: str) -> dict:
 @pytest.fixture
 async def client():
     transport = httpx.ASGITransport(app=main.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=30) as c:
+    token = os.environ.get("AGENT_BEARER_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers, timeout=30) as c:
         yield c
 
 

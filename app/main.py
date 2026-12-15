@@ -14,7 +14,7 @@ from collections import defaultdict
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 load_dotenv()
@@ -24,7 +24,8 @@ from app.agent import history_to_messages, build_system_prompt, run_turn  # noqa
 from app.dental_api import DentalClient  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-logging.getLogger("httpx").setLevel(logging.WARNING)  # keep request lines (and anything sensitive) out of logs
+for noisy in ("httpx", "httpx2"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)  # keep request lines (and anything sensitive) out of logs
 logger = logging.getLogger("main")
 
 PROTOCOL_VERSION = "candidate-agent/1"
@@ -83,9 +84,17 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/evaluation-turn")
-async def evaluation_turn(turn: TurnRequest, authorization: str | None = Header(default=None)) -> TurnResponse:
-    _check_auth(authorization)
+def require_auth(authorization: str | None = Header(default=None)) -> None:
+    """Runs before body validation so unauthenticated callers get 401, not schema errors."""
+    if not AGENT_BEARER_TOKEN:
+        return
+    expected = f"Bearer {AGENT_BEARER_TOKEN}"
+    if authorization is None or not secrets.compare_digest(authorization, expected):
+        raise HTTPException(status_code=401, detail="Invalid bearer token")
+
+
+@app.post("/evaluation-turn", dependencies=[Depends(require_auth)])
+async def evaluation_turn(turn: TurnRequest) -> TurnResponse:
     async with _run_locks[turn.run_id]:
         cached = store.load_turn_response(_db, turn.run_id, turn.turn_id)
         if cached is not None:
@@ -111,14 +120,6 @@ async def evaluation_turn(turn: TurnRequest, authorization: str | None = Header(
         store.save_turn(_db, run, turn.turn_id, response.model_dump())
         logger.info("run=%s turn=%s status=%s", turn.run_id, turn.turn_number, response.status)
         return response
-
-
-def _check_auth(authorization: str | None) -> None:
-    if not AGENT_BEARER_TOKEN:
-        return
-    expected = f"Bearer {AGENT_BEARER_TOKEN}"
-    if authorization is None or not secrets.compare_digest(authorization, expected):
-        raise HTTPException(status_code=401, detail="Invalid bearer token")
 
 
 def _response(turn: TurnRequest, message: str, complete: bool) -> TurnResponse:

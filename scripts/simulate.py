@@ -63,6 +63,8 @@ async def run_scenario(name: str, url: str) -> None:
     run_id = f"sim-{name}-{uuid.uuid4().hex[:8]}"
     transcript: list[dict[str, str]] = []
     lines = [f"=== {name} ({run_id})"]
+    token = os.environ.get("AGENT_BEARER_TOKEN")
+    auth_headers = {"Authorization": f"Bearer {token}"} if token else {}
     async with httpx.AsyncClient(timeout=30) as http:
         for turn_number in range(1, MAX_TURNS + 1):
             patient_message = await patient_reply(openai, SCENARIOS[name], transcript)
@@ -73,7 +75,7 @@ async def run_scenario(name: str, url: str) -> None:
                 "resources": {"dental_api": {"base_url": os.environ["DENTAL_API_BASE_URL"], "api_key": os.environ["DENTAL_API_KEY"]}},
             }
             started = time.monotonic()
-            response = await http.post(f"{url}/evaluation-turn", json=request)
+            response = await http.post(f"{url}/evaluation-turn", json=request, headers=auth_headers)
             elapsed = time.monotonic() - started
             response.raise_for_status()
             body = response.json()
