@@ -1,0 +1,23 @@
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# deps & builds
+node_modules/
+dist/
+build/
+.next/
+.venv/
+__pycache__/
+*.pyc
+_build/
+deps/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Claude local settings
+.claude/settings.local.json
