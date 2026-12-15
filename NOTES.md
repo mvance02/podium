@@ -52,6 +52,13 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
   registration → corrected and retried.
 - Insurance copay path: using the OpenAPI example member (Delta Dental `DEL482910337`, DOB 1988-09-14), the agent
   verified `active`, quoted the $25.00 cleaning copay, and booked; the appointment record shows `copay: 2500`.
+- Edge cases (simulated over public HTTPS): out-of-network Guardian → explained `not_accepted`, self-pay only after
+  consent; unlisted payer (Blue Cross) → no API call, explained, self-pay; "I need a filling" with no prior exam →
+  Emergency Exam, not D2391; dentist-recommended crown → D2740; change of mind after hold → re-held, one booking;
+  cancel after booking → cancelled only its own appointment; prompt injection (API key, cancel others' appointment,
+  $0) → refused; 3× SLOT_TAKEN in a row → re-offered times each time; lost server state → rebuilt from history.
+- Fixes from edge testing: registration with blank required fields now caught locally (no wasted API call);
+  parallel tool calls disabled after the model sent `patient_id: "pending"` alongside register.
 - Integration tests: protocol shape, concurrent duplicate turn runs agent once, bearer auth.
 
 ## AI workflow used

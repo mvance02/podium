@@ -131,6 +131,8 @@ async def run_turn(run: RunState, patient_message: str, client: DentalClient) ->
             tools=TOOL_SCHEMAS,
             # Near the deadline, force a text reply; state is saved so the next turn continues the work.
             tool_choice="none" if out_of_time else "auto",
+            # Steps depend on each other (register -> verify -> search -> hold); parallel calls invent placeholder IDs.
+            parallel_tool_calls=False,
             temperature=0.2,
         )
         message = response.choices[0].message

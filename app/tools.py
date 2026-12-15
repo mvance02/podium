@@ -36,7 +36,8 @@ TOOL_SCHEMAS: list[JsonDict] = [
     _fn("search_faqs", "Search office-policy FAQs with the patient's own words. Use for any policy/preparation question.",
         {"q": {"type": "string", "description": "Natural-language question, max 200 chars"}}, ["q"]),
     _fn("register_patient",
-        "Register the patient (POST /patients). Required for everyone: status, first_name, last_name, date_of_birth "
+        "Register the patient (POST /patients). Call only once you have every required field from the patient AND "
+        "they confirmed your read-back of them. Required for everyone: status, first_name, last_name, date_of_birth "
         "(YYYY-MM-DD), phone (555-555-5555), email. New patients also need address_line1, city, state, zip, "
         "emergency_contact_name, emergency_contact_phone.",
         {
@@ -199,9 +200,16 @@ DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 EARLIEST_BIRTH_YEAR = 1900
 
 
+REQUIRED_ALWAYS = ("status", "first_name", "last_name", "date_of_birth", "phone", "email")
+REQUIRED_FOR_NEW = ("address_line1", "city", "state", "zip", "emergency_contact_name", "emergency_contact_phone")
+
+
 def validate_patient_fields(payload: JsonDict, today: date) -> dict[str, list[str]]:
-    """Check fields against the documented formats. Returns field -> messages (empty when valid)."""
-    errors: dict[str, list[str]] = {}
+    """Check required fields (per POST /patients docs) and formats. Returns field -> messages (empty when valid)."""
+    required = REQUIRED_ALWAYS + (REQUIRED_FOR_NEW if payload.get("status") == "new" else ())
+    errors: dict[str, list[str]] = {field: ["is required - ask the patient"] for field in required if not payload.get(field)}
+    if payload.get("status") not in (None, "new", "returning"):
+        errors["status"] = ["must be new or returning"]
     for field in ("phone", "emergency_contact_phone"):
         value = payload.get(field)
         if value is not None and not PHONE_PATTERN.match(str(value)):
