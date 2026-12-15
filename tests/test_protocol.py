@@ -77,3 +77,11 @@ async def test_no_redirect_or_public_docs(client: httpx.AsyncClient) -> None:
     assert (await client.post("/evaluation-turn/", json={})).status_code == 404
     assert (await client.get("/docs")).status_code == 404
     assert (await client.get("/openapi.json")).status_code == 404
+
+
+async def test_oversized_message_is_declined_without_reaching_the_model(client: httpx.AsyncClient) -> None:
+    run_id = f"run-{uuid.uuid4()}"
+    response = await client.post("/evaluation-turn", json=_turn(run_id, "t1", "x" * (main.MAX_PATIENT_MESSAGE_CHARS + 1)))
+    assert response.status_code == 200
+    assert response.json()["output"]["message"] == main.TOO_LONG_MESSAGE
+    assert store.load_run(main._db, run_id) is None

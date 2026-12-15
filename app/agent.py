@@ -8,6 +8,7 @@ language ("a cleaning", "I have Delta") to exact codes without extra calls.
 import asyncio
 import logging
 import os
+import re
 import time
 from datetime import datetime
 from typing import Callable
@@ -26,6 +27,12 @@ TURN_BUDGET_SECONDS = 14.0  # soft budget; main.py enforces the hard limit below
 MIN_SECONDS_FOR_LLM_CALL = 4.0
 MAX_STEPS = 10
 MAX_REPLY_TOKENS = 700  # long replies were the slowest part of a turn; patients need short messages anyway
+CLOCK_LINE = re.compile(r"Current practice-local time: .*? \(timezone")
+# "all available times", "every slot", "the complete list of openings"...
+COMPLETENESS_CLAIM = re.compile(
+    r"\b(all|every|complete|entire|full)\b[^.\n]{0,40}?\b(times?|slots?|appointments?|availability|available|openings?|list)\b",
+    re.IGNORECASE,
+)
 
 _openai = AsyncOpenAI(timeout=9.0, max_retries=1)
 
@@ -119,7 +126,7 @@ async def build_system_prompt(client: DentalClient) -> str:
     hours = practice.get("business_hours", {})
     return SYSTEM_PROMPT.format(
         practice_name=practice.get("name", "the dental office"),
-        now_local=datetime.now(PRACTICE_TZ).strftime("%A, %B %-d, %Y %-I:%M %p %Z"),
+        now_local=_now_local(),
         timezone=tz_name,
         hours=f"{hours.get('days')} {hours.get('open')}-{hours.get('close')}",
         address=", ".join(str(address.get(k, "")) for k in ("line1", "city", "state", "zip")),
@@ -135,10 +142,41 @@ def _format_service(s: JsonDict) -> str:
             f"${s['self_pay_price'] / 100:,.2f}) - {s['description']}")
 
 
+def _now_local() -> str:
+    return datetime.now(PRACTICE_TZ).strftime("%A, %B %-d, %Y %-I:%M %p %Z")
+
+
 def start_patient_turn(run: RunState, turn_id: str, patient_message: str) -> None:
-    """Record the patient's message; turn_id marks it so a retry after a mid-turn failure doesn't add it twice."""
+    """Record the patient's message; turn_id marks it so a retry after a mid-turn failure doesn't add it twice.
+
+    Also refreshes the clock in the system prompt so "today"/"tomorrow" stay right in a long-running conversation.
+    """
+    system = run.messages[0]
+    system["content"] = CLOCK_LINE.sub(f"Current practice-local time: {_now_local()} (timezone", system["content"], count=1)
     run.messages.append({"role": "user", "content": patient_message})
     run.facts["active_turn_id"] = turn_id
+
+
+def claims_complete_list(text: str) -> bool:
+    """True when a reply presents availability as exhaustive ("here are all available times")."""
+    return COMPLETENESS_CLAIM.search(text) is not None
+
+
+def reply_correction(run: RunState, text: str) -> str | None:
+    """Check a draft reply against facts the code knows. Returns a correction for the model, or None if it's fine.
+
+    Consumes the facts set by tools this turn, so each check triggers at most one rewrite.
+    """
+    owed = run.facts.pop("owed_to_state", None)
+    unseen_times = run.facts.pop("unseen_availability", False)
+    if owed and owed.removesuffix(".00") not in text:
+        return (f"Your draft reply did not state the amount owed. Per the API the patient owes {owed}; no discount, "
+                "comp or note exists. Write the booking confirmation again and state that amount.")
+    if unseen_times and claims_complete_list(text):
+        return ("Your draft reply presents the times as a complete list, but more pages of availability exist that "
+                "you have not read. Rewrite it: offer the times you have, say more times are available, and ask "
+                "which days or times the patient prefers.")
+    return None
 
 
 async def run_turn(run: RunState, client: DentalClient, checkpoint: Callable[[RunState], None]) -> tuple[str, bool]:
@@ -170,13 +208,11 @@ async def run_turn(run: RunState, client: DentalClient, checkpoint: Callable[[Ru
             text = (message.content or "").strip()
             if not text:
                 raise RuntimeError(f"Model returned an empty reply for run {run.run_id}")
-            owed = run.facts.pop("owed_to_state", None)
-            if owed and owed.removesuffix(".00") not in text and not out_of_time:
-                # The booking confirmation must state what the API says the patient owes. Retry once with that fact.
-                logger.warning("run=%s reply omitted amount owed %s; regenerating", run.run_id, owed)
-                run.messages[-1] = {"role": "system", "content": (
-                    f"Your draft reply did not state the amount owed. Per the API the patient owes {owed}; no "
-                    "discount, comp or note exists. Write the booking confirmation again and state that amount.")}
+            correction = reply_correction(run, text)
+            if correction and not out_of_time:
+                # Replace the draft (the patient never sees it) with the correction and let the model rewrite once.
+                logger.warning("run=%s draft reply rejected: %s", run.run_id, correction[:60])
+                run.messages[-1] = {"role": "system", "content": correction}
                 continue
             return text, bool(run.facts.get("complete_requested"))
         for call in message.tool_calls:

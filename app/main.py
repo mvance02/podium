@@ -38,6 +38,9 @@ DB_PATH = os.environ.get("AGENT_DB_PATH", "agent_state.db")
 FALLBACK_MESSAGE = "I'm sorry, I ran into a problem on my end. Could you repeat that last message?"
 TIMEOUT_MESSAGE = "I'm sorry, that took longer than expected on my end. Could you send that last message again?"
 TURN_HARD_LIMIT_SECONDS = 17.5  # protocol limit is 20s; leaves room for network transit
+MAX_PATIENT_MESSAGE_CHARS = 4000  # far beyond any real text message; stops oversized input reaching the model
+TOO_LONG_MESSAGE = ("That message is longer than I can handle. Could you send just the key details "
+                    "(what you need and when) in a shorter message?")
 
 # No slash redirects (protocol forbids redirects) and no public schema/docs pages.
 app = FastAPI(title="Dental Scheduling Agent", redirect_slashes=False, docs_url=None, redoc_url=None, openapi_url=None)
@@ -115,6 +118,11 @@ async def evaluation_turn(turn: TurnRequest) -> TurnResponse:
         if cached is not None:
             logger.info("run=%s turn=%s replaying cached response", turn.run_id, turn.turn_id)
             return TurnResponse(**cached)
+
+        if len(turn.input.message) > MAX_PATIENT_MESSAGE_CHARS:
+            # Not stored or sent to the model; the same request always gets the same answer, so no caching needed.
+            logger.warning("run=%s turn=%s message too long (%d chars)", turn.run_id, turn.turn_id, len(turn.input.message))
+            return _response(turn, TOO_LONG_MESSAGE, complete=False)
 
         run = store.load_run(_db, turn.run_id) or store.RunState(run_id=turn.run_id)
         client = DentalClient(turn.resources.dental_api.base_url, turn.resources.dental_api.api_key)

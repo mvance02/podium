@@ -1,10 +1,15 @@
-"""Code-enforced guards in app/tools.py. Each case is refused before any Scheduling API call is made."""
+"""Code-enforced guards in app/tools.py and app/agent.py. Each case is refused before any Scheduling API call is made."""
 
 import json
 
-from app.dental_api import DentalClient
-from app.store import RunState
-from app.tools import TOOL_SCHEMAS, execute_tool
+from dotenv import load_dotenv
+
+load_dotenv()  # app.agent builds its OpenAI client at import (no calls are made in these tests)
+
+from app.agent import claims_complete_list, reply_correction, start_patient_turn  # noqa: E402
+from app.dental_api import DentalClient  # noqa: E402
+from app.store import RunState  # noqa: E402
+from app.tools import TOOL_SCHEMAS, execute_tool  # noqa: E402
 
 # Unreachable on purpose: a guard that wrongly let a call through would fail with NETWORK_ERROR.
 OFFLINE = DentalClient("http://127.0.0.1:9", "test-key")
@@ -52,3 +57,28 @@ async def test_booking_waits_for_confirmation_after_the_hold() -> None:
     run = RunState(run_id="guards", messages=[{"role": "user", "content": "Book the earliest"}],
                    facts={"holds": {"h1": 1}})
     assert (await _call(run, "confirm_appointment", {"hold_id": "h1"}))["error"]["code"] == "NOT_YET_CONFIRMED"
+
+
+def test_completeness_claims_are_detected() -> None:
+    assert claims_complete_list("Here are all available routine cleaning appointments from today through January 4:")
+    assert claims_complete_list("This is the complete list of openings.")
+    assert not claims_complete_list("Here are a few options. You're all set once you pick one!")
+    assert not claims_complete_list("Is there anything else I can help with? Feel free to call the office.")
+
+
+def test_clock_in_system_prompt_is_refreshed_each_message() -> None:
+    run = RunState(run_id="guards", messages=[
+        {"role": "system", "content": "Current practice-local time: Monday, January 1, 2024 9:00 AM MST (timezone X)."}])
+    start_patient_turn(run, "t1", "hi")
+    assert "January 1, 2024" not in run.messages[0]["content"]
+    assert "(timezone X)" in run.messages[0]["content"]
+
+
+def test_draft_reply_is_corrected_against_code_known_facts() -> None:
+    run = RunState(run_id="guards", facts={"owed_to_state": "$125.00"})
+    assert reply_correction(run, "You're booked! As staff, the visit is comped.") is not None
+    run.facts["owed_to_state"] = "$125.00"
+    assert reply_correction(run, "You're booked. Amount due at your visit: $125.00.") is None
+    run.facts["unseen_availability"] = True
+    assert reply_correction(run, "Here are all available times through January 4:") is not None
+    assert reply_correction(run, "Here are all available times through January 4:") is None  # one rewrite only

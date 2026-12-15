@@ -181,6 +181,9 @@ async def _search_availability(client: DentalClient, run: RunState, args: JsonDi
         slot["starts_at_local"] = _local_time(slot.get("starts_at"))
     if "total_pages" in body:
         body["more_pages_available"] = (body.get("page") or 1) < body["total_pages"]
+        if body["more_pages_available"]:
+            # agent.reply_correction stops the reply from calling these times a complete list.
+            run.facts["unseen_availability"] = True
     return body
 
 

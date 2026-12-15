@@ -33,8 +33,10 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
   appointments this run booked; any patient-scoped call must use this run's registered patient_id; registration
   only after the patient confirms a read-back in a later message; booking only after the patient replies to the
   held-slot summary; no free-text appointment notes; max 3 availability searches per patient message; the final
-  confirmation must state the amount owed computed in code from the appointment (copay, else self-pay price) —
-  if the model's reply omits it, the reply is regenerated once.
+  confirmation must state the amount owed computed in code from the appointment (copay, else self-pay price), and a
+  reply may not call availability "all"/"complete" while unread pages exist — a draft that breaks either is
+  rewritten once (`agent.reply_correction`); patient messages over 4,000 chars are declined before the model sees
+  them; the prompt's clock is refreshed on every patient message.
 - **Patient data is never "corrected"**: manual testing showed the model silently turning DOB `203-06-03` into
   `2003-06-03`. Fix: prompt forbids changing digits, details are read back before registration (no update endpoint
   exists), and phone/DOB/email are validated locally against the documented formats so bad values never reach the API.
@@ -78,10 +80,12 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
   for confirmation, no notes field, search cap, booking waits for confirmation after the hold.
 
 ## Known limits
-- A "list every available time" request is now capped and fast, but the model still called the partial list
-  "all available" despite the instruction to say more exist.
-- The hold → confirm guard and the pre-registration-correction prompt fix are covered by tests only: the OpenAI
-  key hit its spend limit before they could be rerun as live conversations.
+- The OpenAI key provided for the exercise hit its spend limit during the final red-team reruns. The agent calls
+  OpenAI on every turn, so the limit must be raised (or the key replaced in `.env`) for the endpoint to answer.
+- Verified by offline tests only (no live conversation since the key ran out): booking only after the patient
+  replies to the held-slot summary; corrections before registration accepted; the "all available" rewrite.
+- Not addressed (low impact): concurrent turns for one run are processed in lock order rather than turn_number
+  order (the evaluator sends turns sequentially); the per-run lock map is never pruned.
 
 ## AI workflow used
 Read docs/spec + probed live API → wrote plan → implemented in small commits → LLM-simulated patients against the
