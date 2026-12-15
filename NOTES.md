@@ -1,13 +1,60 @@
 # Notes & Decisions
 
 ## Requirements summary
+Agent books a dental appointment via conversation against a real, deliberately imperfect API, exposed through the
+`candidate-agent/1` HTTP protocol. Scored on API sequencing, recovery, gathering exactly the needed info, conversation
+quality, final state (service/provider/time/price), and endpoint safety (state, idempotency, key handling).
+
+## API flow discovered (from /docs.md + /openapi.json + live probing)
+practice/services/payers → POST /patients (new|returning; no lookup endpoint) → POST /patients/{id}/insurance
+(active | invalid_member | not_accepted | PAYER_UNKNOWN, or self_pay) → GET /availability (UTC, paginated) →
+POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold_id). FAQs via GET /faqs?q=.
 
 ## Assumptions (ambiguities resolved)
+- Returning patients are still registered via POST /patients with `status: returning` (no search endpoint exists).
+- "Mornings" = before 12:00 PM practice-local (America/Denver).
+- Policy questions must be answered from the FAQ endpoint only; no relevant result → say so, suggest calling.
+- Pain/new problem → Emergency Exam (D9110); treatment codes only if already recommended (per service descriptions).
 
 ## Architecture & stack
+- Python 3.12, FastAPI, OpenAI Chat Completions function calling (`gpt-4.1`), SQLite, uv.
+- One typed tool per endpoint instead of a generic "call any endpoint" tool: narrower surface for prompt
+  injection, schema-validated args, and code-level guards.
+- Practice/services/payers prefetched once per run into the system prompt → model maps "a cleaning"/"Delta" to codes
+  without extra calls (3 API calls of the run budget).
+- Tool results enriched for the model: UTC → Denver local strings, cents → dollar strings (no LLM date/currency math).
 
 ## Decisions & tradeoffs
+- **Errors returned to the model, not raised**: the API's error envelope is designed to be read; the model fixes
+  fields, re-searches on SLOT_TAKEN/HOLD_EXPIRED, offers self-pay on invalid/not-accepted insurance.
+- **Retry policy in code**: timeouts/5xx retried for idempotent calls; POST /patients never auto-retried
+  (duplicate patient risk); POST /appointments retried safely (idempotent per hold_id).
+- **Code-enforced guards** (don't trust the model): one patient registration per run; cancel only appointments
+  this run booked.
+- **Idempotency**: response cached per (run_id, turn_id); per-run asyncio lock serializes concurrent retries; failures
+  are not cached so a retry gets a real attempt. Tested with concurrent duplicate requests.
+- **20s limit**: 16s internal budget; near the deadline the model is forced to reply (tool_choice=none) and state is
+  saved so the next turn resumes. Observed turns: 1–5s.
+- **State**: full message list (incl. tool calls the evaluator's visible history lacks) persisted in SQLite; if lost,
+  rebuilt from `input.history`.
+- **Secrets**: keys in gitignored `.env`; run-scoped key in memory only, HTTP client logging silenced; bearer token
+  checked before body validation (401 not 422 for unauthenticated callers).
+- **Hosting**: Tailscale Funnel → stable HTTPS to the local process. Tried Cloudflare quick tunnels (hostnames never
+  resolved — NXDOMAIN) and localhost.run (free tier throttled requests by up to 60s, breaking the 20s limit).
+
+## Verified
+- 5 simulated conversations booked real appointments with correct service/provider/time/price (local + public HTTPS).
+- Recovery observed: SLOT_TAKEN on hold → offered next slot; invalid_member → re-check then self-pay; 422 on
+  registration → corrected and retried.
+- Integration tests: protocol shape, concurrent duplicate turn runs agent once, bearer auth.
 
 ## AI workflow used
+Read docs/spec + probed live API → wrote plan → implemented in small commits → LLM-simulated patients against the
+real endpoint to find behavior issues (e.g. FAQ search too specific → retry with simpler keywords) → integration tests.
 
 ## What I'd do with more time
+- Exercise the `active` insurance + copay path (sandbox member IDs unknown; simulations only hit invalid_member).
+- Deploy to Vercel/Fly with Redis state + distributed lock (SET NX) so the endpoint doesn't depend on a laptop.
+- Scenario eval harness asserting final API state per scenario (service, provider, price) in CI; compare models.
+- Index the FAQ export locally for semantic retrieval; structured tracing per run (tool calls, latency, API budget).
+- Tighten conversation: ask phone/email together with name/DOB to save a turn; avoid extra card-name questions.
