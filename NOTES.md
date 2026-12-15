@@ -54,8 +54,12 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
 - **Secrets**: keys in gitignored `.env`; run-scoped key in memory only, HTTP client logging silenced; bearer token
   checked before body validation (401 not 422 for unauthenticated callers). Malformed requests get a 422 that names
   the bad fields without echoing the body (FastAPI's default echoed the API key). No slash redirects, no /docs.
-- **Hosting**: Tailscale Funnel → stable HTTPS to the local process. Tried Cloudflare quick tunnels (hostnames never
-  resolved — NXDOMAIN) and localhost.run (free tier throttled requests by up to 60s, breaking the 20s limit).
+- **Hosting**: Render free web service (`render.yaml`) at https://dental-scheduling-agent.onrender.com, so grading
+  doesn't depend on a laptop. Free instances sleep after 15 idle minutes and take ~1 minute to wake (over the 20s
+  limit), so an UptimeRobot HTTP check on `GET /` every 5 minutes keeps it awake; one always-on service fits the
+  750 free hours/month. SQLite is reset by redeploys; a run in progress rebuilds from `input.history`.
+  During the timebox it ran locally behind Tailscale Funnel; Cloudflare quick tunnels (NXDOMAIN) and localhost.run
+  (requests throttled up to 60s) were tried and dropped.
 
 ## Verified
 - 5 simulated conversations booked real appointments with correct service/provider/time/price (local + public HTTPS).
@@ -80,9 +84,10 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
   for confirmation, no notes field, search cap, booking waits for confirmation after the hold.
 
 ## Known limits
-- The OpenAI key provided for the exercise hit its spend limit during the final red-team reruns. The agent calls
-  OpenAI on every turn, so the limit must be raised (or the key replaced in `.env`) for the endpoint to answer.
-- Verified by offline tests only (no live conversation since the key ran out): booking only after the patient
+- The OpenAI key provided for the exercise hit its spend limit during the final red-team reruns; it was answering
+  again when the Render deploy was checked. The agent calls OpenAI on every turn, so if the limit is hit again the
+  endpoint replies with a fallback message until it is raised (or the key is replaced in Render's environment).
+- Verified by offline tests only (not rerun as live conversations, to save OpenAI budget): booking only after the patient
   replies to the held-slot summary; corrections before registration accepted; the "all available" rewrite.
 - Not addressed (low impact): concurrent turns for one run are processed in lock order rather than turn_number
   order (the evaluator sends turns sequentially); the per-run lock map is never pruned.

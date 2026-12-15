@@ -37,7 +37,8 @@ uv run python scripts/simulate.py tooth_pain --url https://<public-host>
 4. Free instances sleep after 15 idle minutes and take ~1 minute to wake, which breaks the 20s turn limit. Add a free
    uptime monitor (e.g. UptimeRobot, HTTP check every 5 minutes) on that health URL so it never sleeps.
 
-Submit `https://<service>.onrender.com/evaluation-turn` plus the `AGENT_BEARER_TOKEN` value.
+Submit `https://<service>.onrender.com/evaluation-turn` plus the `AGENT_BEARER_TOKEN` value. Live deployment:
+`https://dental-scheduling-agent.onrender.com/evaluation-turn`.
 
 Local alternative: `tailscale funnel --bg 8000` exposes the local server at `https://<machine>.<tailnet>.ts.net`
 (the machine must stay on).
