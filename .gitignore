@@ -21,3 +21,4 @@ deps/
 
 # Claude local settings
 .claude/settings.local.json
+*.db
