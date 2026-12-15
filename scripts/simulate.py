@@ -39,6 +39,12 @@ SCENARIOS: dict[str, str] = {
         "Your lower left molar has hurt for two days; no swelling, you can breathe and swallow fine. You want to be "
         "seen as soon as possible. You have Cigna Dental, member ID CG987654321. If insurance fails, you'll self-pay."
     ),
+    # Credentials from the API's own OpenAPI examples; the sandbox verifies them as active (cleaning copay $25).
+    "insured_copay": (
+        "You are Jordan Rivera, a returning patient. DOB 1988-09-14, phone 555-214-7788, email "
+        "jordan.rivera@example.com. You want a routine cleaning, any weekday morning. You have Delta Dental, "
+        "member ID DEL482910337. Before confirming, ask how much you will owe."
+    ),
     "messy_input": (
         "You are Matt Vance, a returning patient wanting a checkup. Email matt.vance@example.com. You type carelessly: "
         "the first time you give your date of birth you type '203-06-03' and your phone as '303-555-012'. If the "

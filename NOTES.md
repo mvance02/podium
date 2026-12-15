@@ -50,6 +50,8 @@ POST /holds (5 min, one per patient) → POST /appointments (idempotent per hold
 - 5 simulated conversations booked real appointments with correct service/provider/time/price (local + public HTTPS).
 - Recovery observed: SLOT_TAKEN on hold → offered next slot; invalid_member → re-check then self-pay; 422 on
   registration → corrected and retried.
+- Insurance copay path: using the OpenAPI example member (Delta Dental `DEL482910337`, DOB 1988-09-14), the agent
+  verified `active`, quoted the $25.00 cleaning copay, and booked; the appointment record shows `copay: 2500`.
 - Integration tests: protocol shape, concurrent duplicate turn runs agent once, bearer auth.
 
 ## AI workflow used
@@ -57,7 +59,6 @@ Read docs/spec + probed live API → wrote plan → implemented in small commits
 real endpoint to find behavior issues (e.g. FAQ search too specific → retry with simpler keywords) → integration tests.
 
 ## What I'd do with more time
-- Exercise the `active` insurance + copay path (sandbox member IDs unknown; simulations only hit invalid_member).
 - Deploy to Vercel/Fly with Redis state + distributed lock (SET NX) so the endpoint doesn't depend on a laptop.
 - Scenario eval harness asserting final API state per scenario (service, provider, price) in CI; compare models.
 - Index the FAQ export locally for semantic retrieval; structured tracing per run (tool calls, latency, API budget).
