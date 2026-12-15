@@ -1,0 +1,15 @@
+# Render Blueprint: one always-on web service (free plan; keep it awake with an uptime monitor on GET /).
+# Secrets are entered in the Render dashboard on first deploy (sync: false), never committed.
+services:
+  - type: web
+    name: dental-scheduling-agent
+    runtime: python
+    plan: free
+    buildCommand: uv sync --locked --no-dev
+    startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: AGENT_BEARER_TOKEN
+        sync: false
